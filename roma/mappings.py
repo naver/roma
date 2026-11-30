@@ -383,10 +383,9 @@ except ImportError:  # torch < 2.1
 # returning potentially incorrect or unstable tangents.
 # We therefore run the autograd Function eagerly (outside of the compiled graph)
 # whenever a functorch transform is active during compilation.
-_procrustes_apply_eager = torch._dynamo.disable(_ProcrustesManualDerivatives.apply)
-_horn_eigenvector_apply_eager = torch._dynamo.disable(_HornEigenvectorManualDerivatives.apply)
-
-
+# torch._dynamo.disable is applied there, where Dynamo is already imported, rather than when roma is imported:
+# importing Dynamo takes seconds.
+#
 # Otherwise, Dynamo (observed with torch<=2.13) refuses to trace autograd Functions defining a custom jvp
 # whenever gradients are required, which breaks torch.compile(fullgraph=True) with backpropagation.
 # We therefore apply variants without custom jvp during compilation.
@@ -405,7 +404,7 @@ class _ProcrustesRegularizationNoJvp(_ProcrustesRegularization):
 def _procrustes_apply(M, force_rotation, gradient_eps):
     if _is_torch_compiling():
         if torch._C._are_functorch_transforms_active():
-            return _procrustes_apply_eager(M, force_rotation, gradient_eps)
+            return torch._dynamo.disable(_ProcrustesManualDerivatives.apply)(M, force_rotation, gradient_eps)
         return _ProcrustesManualDerivativesNoJvp.apply(M, force_rotation, gradient_eps)
     return _ProcrustesManualDerivatives.apply(M, force_rotation, gradient_eps)
 
@@ -413,7 +412,7 @@ def _procrustes_apply(M, force_rotation, gradient_eps):
 def _horn_eigenvector_apply(M, gradient_eps):
     if _is_torch_compiling():
         if torch._C._are_functorch_transforms_active():
-            return _horn_eigenvector_apply_eager(M, gradient_eps)
+            return torch._dynamo.disable(_HornEigenvectorManualDerivatives.apply)(M, gradient_eps)
         return _HornEigenvectorManualDerivativesNoJvp.apply(M, gradient_eps)
     return _HornEigenvectorManualDerivatives.apply(M, gradient_eps)
 
