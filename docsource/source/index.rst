@@ -233,7 +233,7 @@ Bits of code were adapted from SciPy. Documentation is generated, distributed an
 Changelog
 ==========
 Version 1.8.1:
-    - ``import roma`` no longer imports Dynamo (``torch._dynamo``), and creating an affine transformation no longer imports SymPy, which took several seconds each.
+    - ``import roma`` no longer imports Dynamo (``torch._dynamo``) with PyTorch >= 2.4, and creating an affine transformation no longer imports SymPy, which took several seconds each.
 Version 1.8.0:
     - Added :func:`~roma.mappings.special_procrustes_unitquat()`, returning the unit quaternion of the rotation matrix computed by :func:`~roma.mappings.special_procrustes()` for 3x3 matrices, directly with Horn's closed-form method.
     - Added :func:`~roma.utils.rigid_points_registration_unitquat()` and :func:`~roma.utils.rigid_vectors_registration_unitquat()`, variants of :func:`~roma.utils.rigid_points_registration()` and :func:`~roma.utils.rigid_vectors_registration()` for 3D data returning the rotation as a unit quaternion, based on :func:`~roma.mappings.special_procrustes_unitquat()`.

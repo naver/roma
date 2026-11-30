@@ -373,8 +373,13 @@ class _ProcrustesRegularization(torch.autograd.Function):
 
 try:
     from torch.compiler import is_compiling as _is_torch_compiling
-except ImportError:  # torch < 2.1
+except ImportError:  # torch < 2.3
     from torch._dynamo import is_compiling as _is_torch_compiling
+
+if (2, 3) <= torch.__version__ < (2, 4):
+    # PyTorch 2.3 fails to import Dynamo for the first time while applying an autograd Function
+    # under a functorch transform (e.g. torch.func.jvp through procrustes), so we import it beforehand.
+    import torch._dynamo
 
 
 # Workaround for a PyTorch bug (Dynamo, observed with torch<=2.13):
