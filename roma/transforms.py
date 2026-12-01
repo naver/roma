@@ -267,9 +267,7 @@ class _BaseAffine:
             "Linear and translation parts should have the same number of batch dimensions, with broadcastable sizes "
             f"(got {tuple(linear_batch_shape)} and {tuple(translation_batch_shape)})."
         )
-        # Broadcast sizes, as checked above. torch.broadcast_shapes imports SymPy on its first call
-        # (observed with torch 2.13), which takes seconds.
-        self.batch_shape = torch.Size(b if a == 1 else a for a, b in zip(linear_batch_shape, translation_batch_shape))
+        self.batch_shape = torch.broadcast_shapes(linear_batch_shape, translation_batch_shape)
 
     def compose(self, other):
         linear = self.linear_compose(other)
