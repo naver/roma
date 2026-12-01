@@ -143,6 +143,40 @@ class TestEuler(unittest.TestCase):
         q2 = roma.euler_to_unitquat(convention, angles_tensor)
         self.assertTrue(torch.all(roma.rotmat_geodesic_distance(q1, q2) < 1e-6))
 
+    def test_euler_parameter(self):
+        r"""
+        Test that Euler conversion methods handle torch.nn.Parameter inputs like plain tensors.
+        """
+        dtype = torch.float64
+        for convention, shape in [
+            ("xyz", (3,)),
+            ("XYZ", (3,)),
+            ("xyz", (3, 3)),
+            ("XYZ", (3, 3)),
+            ("xyz", (4, 3)),
+            ("XYZ", (4, 3)),
+            ("x", (2, 1)),
+            ("X", (2, 1)),
+        ]:
+            base = torch.randn(shape, device=device, dtype=dtype)
+            tensor_in = base.clone().requires_grad_(True)
+            param_in = torch.nn.Parameter(base.clone())
+
+            q_tensor = roma.euler_to_unitquat(convention, tensor_in)
+            q_param = roma.euler_to_unitquat(convention, param_in)
+            self.assertEqual(q_param.shape, q_tensor.shape)
+            self.assertTrue(torch.allclose(q_param, q_tensor))
+
+            weights = torch.randn_like(q_tensor)
+            (q_tensor * weights).sum().backward()
+            (q_param * weights).sum().backward()
+            self.assertTrue(torch.allclose(param_in.grad, tensor_in.grad))
+
+        angles_3x3 = torch.randn((3, 3), device=device, dtype=dtype)
+        param_3x3 = torch.nn.Parameter(angles_3x3.clone())
+        self.assertTrue(torch.allclose(roma.euler_to_rotmat("XYZ", param_3x3), roma.euler_to_rotmat("XYZ", angles_3x3)))
+        self.assertTrue(torch.allclose(roma.euler_to_rotvec("xyz", param_3x3), roma.euler_to_rotvec("xyz", angles_3x3)))
+
 
 if __name__ == "__main__":
     unittest.main()
