@@ -143,6 +143,62 @@ class TestEuler(unittest.TestCase):
         q2 = roma.euler_to_unitquat(convention, angles_tensor)
         self.assertTrue(torch.all(roma.rotmat_geodesic_distance(q1, q2) < 1e-6))
 
+    def _singular_unitquats(self, convention, dtype):
+        r"""
+        Unit quaternions whose second Euler angle in the given convention is at a singularity
+        (0 or pi for proper Euler angles, -pi/2 or pi/2 for Tait-Bryan angles), along with random ones.
+        """
+        n = 20
+        angles = (torch.rand((3, 3 * n), dtype=dtype, device=device) * 2 - 1) * np.pi
+        if convention[0].lower() == convention[2].lower():
+            angles[1, :n] = 0.0
+            angles[1, n : 2 * n] = np.pi
+        else:
+            angles[1, :n] = -np.pi / 2
+            angles[1, n : 2 * n] = np.pi / 2
+        return roma.euler_to_unitquat(convention, angles.unbind(0))
+
+    def test_euler_singularities(self):
+        r"""
+        At singularities, the third angle is set to 0 and the angles still describe the input rotation.
+        """
+        dtype = torch.float64
+        for intrinsics in (True, False):
+            for convention in ["".join(permutation) for permutation in itertools.permutations("xyz")] + [
+                "xyx",
+                "xzx",
+                "yxy",
+                "yzy",
+                "zxz",
+                "zyz",
+            ]:
+                if intrinsics:
+                    convention = convention.upper()
+                with self.subTest(convention=convention):
+                    q = self._singular_unitquats(convention, dtype)
+                    angles = roma.unitquat_to_euler(convention, q, as_tuple=True)
+                    self.assertTrue(all([torch.all(angle > -np.pi) and torch.all(angle <= np.pi) for angle in angles]))
+                    self.assertTrue(torch.all(angles[2][: 2 * len(q) // 3] == 0))
+                    q1 = roma.euler_to_unitquat(convention, angles)
+                    self.assertTrue(torch.all(roma.unitquat_geodesic_distance(q, q1) < 1e-6))
+
+    @unittest.skipIf(not torch.cuda.is_available(), "Device synchronizations are only detected on CUDA devices")
+    def test_unitquat_to_euler_no_device_synchronization(self):
+        r"""
+        unitquat_to_euler does not synchronize the device with the host, singularities included.
+        """
+        dtype = torch.float32
+        for convention in ("xyz", "ZYX", "xzx", "ZXZ"):
+            with self.subTest(convention=convention):
+                q = self._singular_unitquats(convention, dtype)
+                torch.cuda.synchronize()
+                torch.cuda.set_sync_debug_mode("error")
+                try:
+                    roma.unitquat_to_euler(convention, q)
+                    roma.unitquat_to_euler(convention, q, degrees=True)
+                finally:
+                    torch.cuda.set_sync_debug_mode("default")
+
 
 if __name__ == "__main__":
     unittest.main()
