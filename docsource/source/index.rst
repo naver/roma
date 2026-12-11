@@ -232,13 +232,13 @@ Bits of code were adapted from SciPy. Documentation is generated, distributed an
 
 Changelog
 ==========
-Version 1.8.1:
+Unreleased:
     - ``import roma`` no longer imports Dynamo (``torch._dynamo``) with PyTorch >= 2.4, which took several seconds.
+    - :func:`~roma.euler.unitquat_to_euler()` (and the other conversions to Euler angles) no longer relies on boolean-mask indexing to handle singularities and wrap angles, which avoids device synchronizations.
 Version 1.8.0:
     - Added :func:`~roma.mappings.special_procrustes_unitquat()`, returning the unit quaternion of the rotation matrix computed by :func:`~roma.mappings.special_procrustes()` for 3x3 matrices, directly with Horn's closed-form method.
     - Added :func:`~roma.utils.rigid_points_registration_unitquat()` and :func:`~roma.utils.rigid_vectors_registration_unitquat()`, variants of :func:`~roma.utils.rigid_points_registration()` and :func:`~roma.utils.rigid_vectors_registration()` for 3D data returning the rotation as a unit quaternion, based on :func:`~roma.mappings.special_procrustes_unitquat()`.
     - :func:`~roma.mappings.rotmat_to_unitquat()` no longer relies on data-dependent indexing (Markley's formulation of Shepperd's method), which avoids device synchronizations and supports ``torch.compile(fullgraph=True)`` with older PyTorch versions.
-    - :func:`~roma.euler.unitquat_to_euler()` (and the other conversions to Euler angles) no longer relies on boolean-mask indexing to handle singularities and wrap angles, which avoids device synchronizations.
 Version 1.7.1:
     - Improved broadcasting for affine transformations (:class:`~roma.transforms.Affine`, :class:`~roma.transforms.Isometry`, :class:`~roma.transforms.Rigid` and :class:`~roma.transforms.RigidUnitQuat`). The batch shape of a transformation is available as its new :code:`batch_shape` attribute. :code:`len()` of a transformation without batch dimensions now raises a :code:`TypeError`.
     - Fixed ``torch.compile(fullgraph=True)`` with backpropagation through :func:`~roma.mappings.procrustes()`, :func:`~roma.mappings.special_procrustes()` and :func:`~roma.mappings.symmatrix_to_projective_point()` (requires PyTorch >= 2.5 with Horn's method, and PyTorch >= 2.11 with the SVD-based method).
