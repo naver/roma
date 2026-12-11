@@ -194,9 +194,10 @@ def unitquat_to_euler(convention: str, quat, as_tuple=False, degrees=False, epsi
     angles[angle_third] = half_sum + half_diff
 
     # any degenerate case
-    angles[2][case1or2] = 0
-    angles[0][case1] = 2 * half_sum[case1]
-    angles[0][case2] = 2 * (-1 if extrinsic else 1) * half_diff[case2]
+    # (selected with torch.where rather than boolean-mask indexing, which avoids device synchronizations)
+    angles[2] = torch.where(case1or2, torch.zeros_like(angles[2]), angles[2])
+    angles[0] = torch.where(case1, 2 * half_sum, angles[0])
+    angles[0] = torch.where(case2, 2 * (-1 if extrinsic else 1) * half_diff, angles[0])
 
     # for Tait-Bryan/asymmetric sequences
     if not symmetric:
@@ -205,8 +206,8 @@ def unitquat_to_euler(convention: str, quat, as_tuple=False, degrees=False, epsi
 
     for idx in range(3):
         foo = angles[idx]
-        foo[foo < -pi] += 2 * pi
-        foo[foo > pi] -= 2 * pi
+        foo = torch.where(foo < -pi, foo + 2 * pi, foo)
+        foo = torch.where(foo > pi, foo - 2 * pi, foo)
         if degrees:
             foo = torch.rad2deg(foo)
         angles[idx] = roma.internal.unflatten_batch_dims(foo, batch_shape)
