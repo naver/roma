@@ -425,7 +425,9 @@ def unitquat_slerp(q0, q1, steps, shortest_arc=True):
     # derivatives of spherical interpolation, would overflow and propagate NaN to the derivatives of every step.
     min_sin_omega = 4.0 * math.sqrt(torch.finfo(q0.dtype).tiny)
     # The criterion on the angle travelled is expressed on tan(omega), which does not depend on the norm of the inputs.
-    use_linear = torch.logical_or(step_extent * selection_sin < threshold * selection_cos, selection_sin < min_sin_omega)
+    use_linear = torch.logical_or(
+        step_extent * selection_sin < threshold * selection_cos, selection_sin < min_sin_omega
+    )
     # Exclude nearly antipodal quaternions with shortest_arc=False, for which q1_orth is small too.
     use_linear = torch.logical_and(use_linear, selection_cos > 0)
     # Evaluate the norm at a safe point for quaternions always using linear interpolation, to avoid NaN gradients.

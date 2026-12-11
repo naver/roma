@@ -467,7 +467,9 @@ class TestUtils(unittest.TestCase):
                     for scale0, scale1 in ((1.0 + 1e-3, 1.0 + 1e-3), (1.0 - 1e-3, 1.0 + 1e-3), (2.0, 2.0), (3.0, 0.5)):
                         with self.subTest(dtype=dtype, angle=angle, shortest_arc=shortest_arc, scales=(scale0, scale1)):
                             scaled_q0, scaled_q1 = (scale0 * q0).to(dtype), (scale1 * q1).to(dtype)
-                            actual = roma.unitquat_slerp(scaled_q0, scaled_q1, steps.to(dtype), shortest_arc=shortest_arc)
+                            actual = roma.unitquat_slerp(
+                                scaled_q0, scaled_q1, steps.to(dtype), shortest_arc=shortest_arc
+                            )
                             # Rounding errors of the inputs are amplified by the largest extrapolation step.
                             torch.testing.assert_close(actual.double(), expected, atol=200 * eps, rtol=0.0)
                             # Endpoints. Rounding errors grow with |q0| / |q1|, as q1 is expressed relatively to q0:
