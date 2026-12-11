@@ -324,6 +324,199 @@ class TestUtils(unittest.TestCase):
                 self.assertTrue(torch.autograd.gradcheck(func, inputs))
                 self.assertTrue(torch.autograd.gradgradcheck(func, inputs))
 
+    def test_unitquat_slerp_extrapolation_nearby(self):
+        # A small angle between the inputs does not remain small when extrapolating far away from them:
+        # an angle too small to distinguish linear from spherical interpolation is extrapolated here to about 1 radian.
+        for dtype, half_angle, large_step in ((torch.float32, 1e-4, 1e4), (torch.float64, 1e-8, 1e8)):
+            steps = torch.tensor([-large_step, -0.5, 0.0, 0.3, 1.0, 1.7, large_step], dtype=dtype)
+            q0 = torch.tensor([0.0, 0.0, 0.0, 1.0], dtype=dtype)
+            angle = torch.tensor(half_angle, dtype=dtype)
+            for axis in ((1.0, 0.0, 0.0), (1.0, 2.0, 3.0)):
+                unit_axis = torch.nn.functional.normalize(torch.tensor(axis, dtype=dtype), dim=-1)
+                q1 = torch.cat((angle.sin() * unit_axis, angle.cos()[None]))
+                # Reference computed in double precision from the angle and axis actually represented by q1.
+                xyz, w = q1[:3].double(), q1[3].double()
+                angles = steps.double()[:, None] * torch.atan2(xyz.norm(), w)
+                expected = torch.cat((angles.sin() * xyz / xyz.norm(), angles.cos()), dim=-1).to(dtype)
+
+                # Left multiplication by the unit quaternion (0, 0, 1, 0) is a signed permutation of the coordinates.
+                # It provides a second, non-identity configuration without introducing rounding errors in the inputs.
+                def rotate(q):
+                    return torch.stack((-q[..., 1], q[..., 0], q[..., 3], -q[..., 2]), dim=-1)
+
+                atol = 8 * torch.finfo(dtype).eps
+                for shortest_arc in (True, False):
+                    with self.subTest(dtype=dtype, axis=axis, shortest_arc=shortest_arc):
+                        actual = roma.unitquat_slerp(q0, q1, steps, shortest_arc=shortest_arc)
+                        torch.testing.assert_close(actual, expected, atol=atol, rtol=0.0)
+                        actual = roma.unitquat_slerp(rotate(q0), rotate(q1), steps, shortest_arc=shortest_arc)
+                        torch.testing.assert_close(actual, rotate(expected), atol=atol, rtol=0.0)
+
+    def test_unitquat_slerp_extrapolation_generic(self):
+        # Extrapolation from nearby single precision quaternions in generic configurations (random orientation and axis),
+        # compared with a double precision reference q0 * exp(s * log(q0^-1 * q1)) computed from the same inputs.
+        batch_size = 100
+        q0 = roma.random_unitquat(batch_size, dtype=torch.float64)
+        axis = torch.nn.functional.normalize(torch.randn(batch_size, 3, dtype=torch.float64), dim=-1)
+        # Angle between quaternions of 1e-4, below the linear interpolation threshold in single precision.
+        q1 = roma.quat_product(q0, roma.rotvec_to_unitquat(2e-4 * axis))
+        q0, q1 = q0.float(), q1.float()
+        steps = torch.tensor([-1e4, -10.0, 0.3, 10.0, 1e4])
+
+        q0_ref = roma.quat_normalize(q0.double())
+        q1_ref = roma.quat_normalize(q1.double())
+        rotvec = roma.unitquat_to_rotvec(roma.quat_product(roma.quat_conjugation(q0_ref), q1_ref))
+        expected = roma.quat_product(
+            q0_ref.expand(steps.shape + q0_ref.shape), roma.rotvec_to_unitquat(steps.double()[:, None, None] * rotvec)
+        )
+        actual = roma.unitquat_slerp(q0, q1, steps)
+        self.assertEqual(actual.dtype, torch.float32)
+        torch.testing.assert_close(actual.double(), expected, atol=1e-5, rtol=0.0)
+
+    def test_unitquat_slerp_extrapolation_identical(self):
+        # Extrapolating from identical quaternions (up to their sign with shortest_arc=True)
+        # should return them unchanged and with finite derivatives, even for very large steps.
+        for dtype in (torch.float32, torch.float64):
+            # Unlike the first one, the squared norm of the second quaternion is not exactly 1 once rounded.
+            for q0 in (
+                torch.tensor([0.5, -0.5, 0.5, 0.5], dtype=dtype),
+                torch.nn.functional.normalize(torch.tensor([1.0, 2.0, 3.0, 4.0], dtype=dtype), dim=-1),
+            ):
+                for sign, shortest_arc in ((1, True), (-1, True), (1, False)):
+                    with self.subTest(dtype=dtype, q0=q0, sign=sign, shortest_arc=shortest_arc):
+                        steps = torch.tensor([-1e8, -0.5, 0.0, 0.3, 1.0, 1e8], dtype=dtype)
+                        inputs = [x.clone().requires_grad_(True) for x in (q0, sign * q0, steps)]
+                        q = roma.unitquat_slerp(*inputs, shortest_arc=shortest_arc)
+                        torch.testing.assert_close(q, q0.expand_as(q))
+                        first = torch.autograd.grad(q.sum(), inputs, create_graph=True)
+                        for grad in first:
+                            self.assertTrue(torch.all(torch.isfinite(grad)), "non-finite first derivative")
+                        second = torch.autograd.grad(
+                            sum(grad.square().sum() for grad in first), inputs, allow_unused=True
+                        )
+                        for grad in second:
+                            self.assertTrue(
+                                grad is None or torch.all(torch.isfinite(grad)), "non-finite second derivative"
+                            )
+
+    def test_unitquat_slerp_steps_independence(self):
+        # The result for a given step should not depend on the other steps of the batch.
+        # Second order derivatives for nearly identical quaternions are sensitive to the choice between
+        # linear and spherical interpolation, which should therefore not be affected by a far extrapolation step.
+        q0 = torch.tensor([0.5, -0.5, 0.5, 0.5], dtype=torch.float64)
+        axis = torch.nn.functional.normalize(torch.tensor([1.0, -2.0, 3.0], dtype=torch.float64), dim=-1)
+        q1 = roma.quat_product(q0, roma.rotvec_to_unitquat(2e-11 * axis))
+        weights = torch.tensor([1.0, -2.0, 3.0, 0.5], dtype=torch.float64)
+
+        def first_step_derivatives(steps):
+            inputs = [x.clone().requires_grad_(True) for x in (q0, q1)]
+            q = roma.unitquat_slerp(*inputs, torch.tensor(steps, dtype=torch.float64))[0]
+            first = torch.autograd.grad(torch.sum(weights * q), inputs, create_graph=True)
+            second = torch.autograd.grad(sum(grad.square().sum() for grad in first), inputs)
+            return (q.detach(),) + tuple(grad.detach() for grad in first) + second
+
+        for alone, batched in zip(first_step_derivatives([0.3]), first_step_derivatives([0.3, 1e5])):
+            torch.testing.assert_close(batched, alone, rtol=1e-9, atol=1e-12)
+
+    def test_unitquat_slerp_steps_independence_tiny_angle(self):
+        # Derivatives for an ordinary step should remain finite and unaffected by a very large step of the same batch,
+        # even when it is the only one using spherical interpolation between extremely close quaternions:
+        # powers of the inverse of the tiny sin(omega) may overflow in the derivatives of the large step,
+        # and should not propagate NaN through its null gradient.
+        for dtype, separation, large_step in (
+            (torch.float32, 1e-14, 1e11),
+            (torch.float32, 1e-18, 1e15),
+            (torch.float32, 1e-22, 1e19),
+            (torch.float64, 1e-120, 1e115),
+            (torch.float64, 1e-150, 1e145),
+            (torch.float64, 1e-160, 1e155),
+        ):
+            q0 = torch.tensor([0.0, 0.0, 0.0, 1.0], dtype=dtype)
+            q1 = torch.tensor([separation, 0.0, 0.0, 1.0], dtype=dtype)
+            weights = torch.tensor([1.0, -2.0, 3.0, 0.5], dtype=dtype)
+
+            def first_step_derivatives(steps):
+                inputs = [x.clone().requires_grad_(True) for x in (q0, q1)]
+                q = roma.unitquat_slerp(*inputs, torch.tensor(steps, dtype=dtype))[0]
+                first = torch.autograd.grad(torch.sum(weights * q), inputs, create_graph=True)
+                second = torch.autograd.grad(sum(grad.square().sum() for grad in first), inputs)
+                return tuple(grad.detach() for grad in first) + second
+
+            with self.subTest(dtype=dtype, separation=separation):
+                # The whole output should be finite as well, including the large step.
+                q = roma.unitquat_slerp(q0, q1, torch.tensor([0.5, large_step], dtype=dtype))
+                self.assertTrue(torch.all(torch.isfinite(q)))
+                for alone, batched in zip(first_step_derivatives([0.5]), first_step_derivatives([0.5, large_step])):
+                    self.assertTrue(torch.all(torch.isfinite(batched)))
+                    torch.testing.assert_close(batched, alone)
+
+    def test_unitquat_slerp_non_unit_inputs(self):
+        # The result should only depend on the directions of the input quaternions, and not on their norms
+        # (which typically drift away from 1 when chaining operations), with exact endpoints up to rounding errors.
+        batch_size = 100
+        steps = torch.tensor([-10.0, -0.5, 0.0, 0.3, 0.5, 1.0, 1.7, 10.0], dtype=torch.float64)
+        q0 = roma.random_unitquat(batch_size, dtype=torch.float64)
+        axis = torch.nn.functional.normalize(torch.randn(batch_size, 3, dtype=torch.float64), dim=-1)
+        for dtype in (torch.float32, torch.float64):
+            eps = torch.finfo(dtype).eps
+            for angle in (1e-6, 1e-2, 1.0):
+                # Angle between unit quaternions (half of the rotation angle).
+                q1 = roma.quat_product(q0, roma.rotvec_to_unitquat(2 * angle * axis))
+                for shortest_arc in (True, False):
+                    expected = roma.unitquat_slerp(q0, q1, steps, shortest_arc=shortest_arc)
+                    for scale0, scale1 in ((1.0 + 1e-3, 1.0 + 1e-3), (1.0 - 1e-3, 1.0 + 1e-3), (2.0, 2.0), (3.0, 0.5)):
+                        with self.subTest(dtype=dtype, angle=angle, shortest_arc=shortest_arc, scales=(scale0, scale1)):
+                            scaled_q0, scaled_q1 = (scale0 * q0).to(dtype), (scale1 * q1).to(dtype)
+                            actual = roma.unitquat_slerp(scaled_q0, scaled_q1, steps.to(dtype), shortest_arc=shortest_arc)
+                            # Rounding errors of the inputs are amplified by the largest extrapolation step.
+                            torch.testing.assert_close(actual.double(), expected, atol=200 * eps, rtol=0.0)
+                            # Endpoints. Rounding errors grow with |q0| / |q1|, as q1 is expressed relatively to q0:
+                            # the invariance is meant for norms drifting around 1, not for arbitrary ones.
+                            atol = 4 * eps * max(1.0, scale0 / scale1)
+                            torch.testing.assert_close(actual[2], roma.quat_normalize(scaled_q0), atol=atol, rtol=0.0)
+                            torch.testing.assert_close(actual[5], roma.quat_normalize(scaled_q1), atol=atol, rtol=0.0)
+
+    @unittest.skipUnless(hasattr(torch, "vmap"), "torch.vmap is not available")
+    def test_unitquat_slerp_vmap(self):
+        # unitquat_slerp should not rely on boolean-mask indexing, which is not supported by torch.vmap.
+        batch_size = 10
+        q0 = roma.random_unitquat(batch_size)
+        q1 = roma.random_unitquat(batch_size)
+        # Ensure that both signs of the dot product are represented, as well as identical quaternions.
+        q1[0] = q0[0]
+        q1[1] = -q0[1]
+        q1[2:4] *= torch.sign(torch.sum(q0[2:4] * q1[2:4], dim=-1, keepdim=True)) * torch.tensor([[1.0], [-1.0]])
+        steps = torch.tensor([-0.5, 0.0, 0.3, 1.0, 1.7])
+        for shortest_arc in (True, False):
+            with self.subTest(shortest_arc=shortest_arc):
+                # The antipodal case is undefined with shortest_arc=False.
+                valid = torch.arange(batch_size) != 1 if not shortest_arc else torch.ones(batch_size, dtype=torch.bool)
+                expected = roma.unitquat_slerp(q0, q1, steps, shortest_arc=shortest_arc)
+                actual = torch.vmap(lambda a, b: roma.unitquat_slerp(a, b, steps, shortest_arc=shortest_arc))(q0, q1)
+                torch.testing.assert_close(actual.transpose(0, 1)[:, valid], expected[:, valid])
+                actual = torch.vmap(lambda s: roma.unitquat_slerp(q0, q1, s, shortest_arc=shortest_arc))(steps)
+                torch.testing.assert_close(actual[:, valid], expected[:, valid])
+
+    def test_slerp_extrapolation_nearby_wrappers(self):
+        # Extrapolation from nearby rotations through the rotation vector and rotation matrix variants of slerp.
+        for dtype in (torch.float32, torch.float64):
+            angle = torch.tensor(2e-4 if dtype == torch.float32 else 2e-8, dtype=dtype)
+            steps = torch.tensor([-1e4, 1e4] if dtype == torch.float32 else [-1e8, 1e8], dtype=dtype)
+            with self.subTest(dtype=dtype):
+                rotvec0 = torch.zeros(3, dtype=dtype)
+                rotvec1 = torch.stack((angle, angle * 0, angle * 0))
+                torch.testing.assert_close(roma.rotvec_slerp(rotvec0, rotvec1, steps), steps[:, None] * rotvec1)
+
+                def x_rotation(a):
+                    zero, one = torch.zeros_like(a), torch.ones_like(a)
+                    return torch.stack(
+                        (one, zero, zero, zero, a.cos(), -a.sin(), zero, a.sin(), a.cos()), dim=-1
+                    ).reshape(a.shape + (3, 3))
+
+                torch.testing.assert_close(
+                    roma.rotmat_slerp(x_rotation(angle * 0), x_rotation(angle), steps), x_rotation(steps * angle)
+                )
+
     def test_composition(self):
         for dtype in (torch.float32, torch.float64):
             R_list = [roma.random_rotmat(dtype=dtype) for _ in range(3)]

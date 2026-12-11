@@ -234,7 +234,8 @@ Changelog
 ==========
 Unreleased:
     - ``import roma`` no longer imports Dynamo (``torch._dynamo``) with PyTorch >= 2.4, which took several seconds.
-    - :func:`~roma.euler.unitquat_to_euler()` (and the other conversions to Euler angles) no longer relies on boolean-mask indexing to handle singularities and wrap angles, which avoids device synchronizations.
+    - :func:`~roma.euler.unitquat_to_euler()` (and the other conversions to Euler angles) and :func:`~roma.utils.unitquat_slerp()` no longer rely on boolean-mask indexing, which avoids device synchronizations and makes :func:`~roma.utils.unitquat_slerp()` compatible with ``torch.vmap``.
+    - Fixed :func:`~roma.utils.unitquat_slerp()` for steps far outside [0,1], which gave inaccurate or NaN results when extrapolating from nearby or identical quaternions.
 Version 1.8.0:
     - Added :func:`~roma.mappings.special_procrustes_unitquat()`, returning the unit quaternion of the rotation matrix computed by :func:`~roma.mappings.special_procrustes()` for 3x3 matrices, directly with Horn's closed-form method.
     - Added :func:`~roma.utils.rigid_points_registration_unitquat()` and :func:`~roma.utils.rigid_vectors_registration_unitquat()`, variants of :func:`~roma.utils.rigid_points_registration()` and :func:`~roma.utils.rigid_vectors_registration()` for 3D data returning the rotation as a unit quaternion, based on :func:`~roma.mappings.special_procrustes_unitquat()`.

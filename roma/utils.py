@@ -391,34 +391,65 @@ def unitquat_slerp(q0, q1, steps, shortest_arc=True):
     # omega is the 'angle' between both quaternions
     cos_omega = torch.sum(q0 * q1, dim=-1)
     if shortest_arc:
-        # Flip some quaternions to perform shortest arc interpolation.
-        q1 = q1.clone()
-        q1[cos_omega < 0, :] *= -1
+        # Flip some quaternions to perform shortest arc interpolation
+        # (without boolean-mask indexing, which is not supported by torch.vmap and requires a device synchronization).
+        q1 = torch.where((cos_omega < 0)[..., None], -q1, q1)
         cos_omega = torch.abs(cos_omega)
-    # sin(omega) is computed as the norm of the component of q1 orthogonal to q0,
+    # The inputs are not assumed to be exactly of unit norm (e.g. because of errors accumulated upstream):
+    # q1 is decomposed into cos_omega * q0 + q1_orth, with q1_orth orthogonal to q0 whatever the norm of q0,
+    # so that cos_omega and the norm of q1_orth relative to q0 are the cosine and sine of omega, both scaled by |q1| / |q0|.
+    q0_sqnorm = torch.sum(q0 * q0, dim=-1)
+    q0_norm = torch.sqrt(q0_sqnorm)
+    cos_omega = cos_omega / q0_sqnorm
+    # The orthogonal component is computed from q1 - q0 rather than from q1,
+    # so that it is exactly zero for identical quaternions and accurate in a relative sense for nearby ones
+    # (at the cost of rounding errors growing with |q0| / |q1| for inputs of very different norms).
+    delta = q1 - q0
+    q1_orth = delta - (torch.sum(delta * q0, dim=-1) / q0_sqnorm)[..., None] * q0
+    # sin(omega) is the norm of this component,
     # so that omega = atan2(sin, cos) remains accurate for small angles (unlike acos(cos_omega)).
-    rejection = q1 - cos_omega[..., None] * q0
     # The norm is not differentiable at 0, i.e. for identical quaternions, where linear interpolation is used instead.
-    # Below this threshold, linear interpolation is indistinguishable from spherical interpolation at machine precision.
+    # Linear interpolation is indistinguishable from spherical interpolation at machine precision
+    # as long as the angle travelled remains below this threshold, hence a criterion evaluated for each step
+    # (a small angle between the inputs does not remain small when extrapolating far away from them).
     threshold = math.sqrt(torch.finfo(q0.dtype).eps)
-    # (Only for nearby quaternions, and not for nearly antipodal ones when shortest_arc=False.)
-    nearby_quaternions = torch.logical_and(torch.sum(rejection**2, dim=-1) < threshold**2, cos_omega > 0)
-    # Evaluate the discarded branch at a safe point to avoid NaN gradients.
-    rejection = torch.where(nearby_quaternions[..., None], torch.ones_like(rejection), rejection)
-    sin_omega = torch.linalg.norm(rejection, dim=-1)
-    omega = torch.atan2(sin_omega, cos_omega)
-
     shape = (1,) * steps.dim() + (-1, 1)
-    omega = omega.reshape(shape)
-    sin_omega = sin_omega.reshape(shape)
-    nearby_quaternions = nearby_quaternions.reshape(shape)
     s = steps.reshape(steps.shape + (1, 1))
-    # Slerp coefficients sin((1-s) omega) / sin(omega) and sin(s omega) / sin(omega).
-    # Division is safe: sin_omega is 1 for nearby quaternions and larger than the threshold otherwise.
-    alpha = torch.where(nearby_quaternions, 1.0 - s, torch.sin((1.0 - s) * omega) / sin_omega)
-    beta = torch.where(nearby_quaternions, s, torch.sin(s * omega) / sin_omega)
-    # Interpolation
-    q = alpha * q0.reshape((1,) * steps.dim() + q0.shape) + beta * q1.reshape((1,) * steps.dim() + q1.shape)
+    # Upper bound on the distance from each step to the endpoints 0 and 1, in units of the arc from q0 to q1.
+    step_extent = 1.0 + s.abs()
+    # Sine and cosine of omega (both scaled by |q1| / |q0|), detached as they only select the interpolation method.
+    selection_sin = (torch.linalg.norm(q1_orth.detach(), dim=-1) / q0_norm.detach()).reshape(shape)
+    selection_cos = cos_omega.detach().reshape(shape)
+    # Quaternions are considered as identical below this limit, whatever the step: the squared norm of q1_orth
+    # underflows, so that sin(omega) could not be estimated accurately, and its inverse square, arising in the second
+    # derivatives of spherical interpolation, would overflow and propagate NaN to the derivatives of every step.
+    min_sin_omega = 4.0 * math.sqrt(torch.finfo(q0.dtype).tiny)
+    # The criterion on the angle travelled is expressed on tan(omega), which does not depend on the norm of the inputs.
+    use_linear = torch.logical_or(step_extent * selection_sin < threshold * selection_cos, selection_sin < min_sin_omega)
+    # Exclude nearly antipodal quaternions with shortest_arc=False, for which q1_orth is small too.
+    use_linear = torch.logical_and(use_linear, selection_cos > 0)
+    # Evaluate the norm at a safe point for quaternions always using linear interpolation, to avoid NaN gradients.
+    always_linear = use_linear.reshape(steps.numel(), q0.shape[0]).all(dim=0)
+    safe_q1_orth = torch.where(always_linear[..., None], torch.ones_like(q1_orth), q1_orth)
+    sin_omega = torch.linalg.norm(safe_q1_orth, dim=-1) / q0_norm
+    omega = torch.atan2(sin_omega, cos_omega)
+    # Second vector of the orthogonal basis (q0, q1_dir), of same norm as q0.
+    # Division is safe: sin_omega is non-zero (norm of a placeholder where linear interpolation is always used).
+    # Dividing q1_orth by sin_omega here, rather than the slerp coefficient sin(s * omega) below, keeps the terms
+    # arising in the derivatives of the order of 1 / sin_omega^n for derivatives of order n.
+    # An overflow of these terms would propagate NaN to the derivatives of every step, including through null gradients.
+    q1_dir = safe_q1_orth / sin_omega[..., None]
+
+    omega = omega.reshape(shape)
+    cos_omega = cos_omega.reshape(shape)
+    q0 = q0.reshape((1,) * steps.dim() + q0.shape)
+    # Slerp expressed in the orthogonal basis (q0, q1_dir) instead of the usual combination of q0 and q1
+    # whose large coefficients of opposite signs cancel each other when extrapolating.
+    spherical = torch.cos(s * omega) * q0 + torch.sin(s * omega) * q1_dir
+    # Limit of the expression above for small angles, up to a positive scale removed by the normalization below.
+    # It is equal to q1 for s = 1, and shares with the expression above its invariance to the norm of the inputs.
+    linear = cos_omega * q0 + s * q1_orth
+    q = torch.where(use_linear, linear, spherical)
     # Normalization of the output
     q = quat_normalize(q)
     return q.reshape(steps.shape + batch_shape + (4,))
