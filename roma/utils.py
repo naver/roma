@@ -296,11 +296,20 @@ def quat_action(q, v, is_normalized=False):
         One should favor rotation matrix representation to rotate multiple vectors by the same rotation efficiently.
 
     """
-    batch_shape = v.shape[:-1]
     iquat = quat_conjugation(q) if is_normalized else quat_inverse(q)
-    pure = torch.cat((v, torch.zeros(batch_shape + (1,), dtype=q.dtype, device=q.device)), dim=-1)
-    res = quat_product(q, quat_product(pure, iquat))
-    return res[..., :3]
+    # Match the dtype promotion of padding v with a zero of q's dtype.
+    v = v.to(dtype=torch.promote_types(q.dtype, v.dtype))
+    v, _ = torch.broadcast_tensors(v, q[..., :3])
+    quat_shape = v.shape[:-1] + (4,)
+
+    # (v, 0) * iquat
+    inv_xyz, inv_w = iquat.expand(quat_shape).split((3, 1), dim=-1)
+    vector = inv_w * v + torch.cross(v, inv_xyz, dim=-1)
+    scalar = -torch.sum(v * inv_xyz, dim=-1, keepdim=True)
+
+    # Only the vector part of q * (vector, scalar) is needed.
+    xyz, w = q.expand(quat_shape).split((3, 1), dim=-1)
+    return w * vector + scalar * xyz + torch.cross(xyz, vector, dim=-1)
 
 
 def rotvec_inverse(rotvec):

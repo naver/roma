@@ -158,6 +158,16 @@ class TestUtils(unittest.TestCase):
         self.assertTrue(torch.allclose(roma.quat_action(q, v), expected))
         self.assertTrue(torch.allclose(roma.RotationUnitQuat(q).apply(v), expected))
 
+    def test_quat_action_gradient(self):
+        q = roma.random_unitquat(dtype=torch.float64).requires_grad_()
+        v = torch.randn(2, 3, dtype=torch.float64, requires_grad=True)
+        pure = torch.nn.functional.pad(v, (0, 1))
+        expected = roma.quat_product(q, roma.quat_product(pure, roma.quat_conjugation(q)))[..., :3]
+        actual = roma.quat_action(q, v, is_normalized=True)
+        grad = torch.randn_like(v)
+        for a, b in zip(torch.autograd.grad(actual, (q, v), grad), torch.autograd.grad(expected, (q, v), grad)):
+            torch.testing.assert_close(a, b)
+
     def test_unitquat(self):
         batch_size = 100
         for dtype in (torch.float32, torch.float64):
