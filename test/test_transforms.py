@@ -189,6 +189,20 @@ class TestTransforms(unittest.TestCase):
         wrong_shape_buffer = torch.zeros(batch_shape + (D, D), dtype=dtype)
         self.assertRaises(AssertionError, lambda: transformation.to_homogeneous(wrong_shape_buffer))
 
+    def test_unitquat_homogeneous_vmap(self):
+        q = roma.random_unitquat(5, dtype=torch.float64)
+        t = torch.randn((5, 3), dtype=torch.float64)
+
+        def function(q, t):
+            return RigidUnitQuat(q, t).to_homogeneous()
+
+        for in_dims in ((0, 0), (0, None), (None, 0)):
+            with self.subTest(in_dims=in_dims):
+                args = [x if dim == 0 else x[0] for x, dim in zip((q, t), in_dims)]
+                actual = torch.vmap(function, in_dims=in_dims)(*args)
+                expected = function(*[x if dim == 0 else x.expand((5,) + x.shape) for x, dim in zip(args, in_dims)])
+                torch.testing.assert_close(actual, expected)
+
     def test_orthonormalization(self):
         batch_shape = (10, 4)
         D = 5
