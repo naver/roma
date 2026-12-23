@@ -177,6 +177,33 @@ class TestEuler(unittest.TestCase):
         self.assertTrue(torch.allclose(roma.euler_to_rotmat("XYZ", param_3x3), roma.euler_to_rotmat("XYZ", angles_3x3)))
         self.assertTrue(torch.allclose(roma.euler_to_rotvec("xyz", param_3x3), roma.euler_to_rotvec("xyz", angles_3x3)))
 
+    def test_euler_scalars(self):
+        r"""
+        Test that angles given as Python numbers adopt the dtype and the device of the angles given as tensors.
+        """
+        for dtype in (torch.float32, torch.float64):
+            angle = torch.randn(5, device=device, dtype=dtype)
+            zeros = torch.zeros_like(angle)
+            for convention in ("xyz", "XYZ"):
+                q = roma.euler_to_unitquat(convention, (0.0, angle, 0))
+                self.assertEqual(q.dtype, dtype)
+                self.assertEqual(q.device, angle.device)
+                self.assertTrue(torch.equal(q, roma.euler_to_unitquat(convention, (zeros, angle, zeros))))
+                R = roma.euler_to_rotmat(convention, (0.0, angle, 0))
+                self.assertEqual(R.dtype, dtype)
+                rotvec = roma.euler_to_rotvec(convention, (0.0, angle, 0))
+                self.assertEqual(rotvec.dtype, dtype)
+
+        # Integer angles are converted to the default floating point type.
+        q = roma.euler_to_unitquat("xyz", (0, 1, 0))
+        self.assertTrue(torch.equal(q, roma.euler_to_unitquat("xyz", (0.0, 1.0, 0.0))))
+        q = roma.euler_to_unitquat("xyz", torch.tensor([0, 1, 0]))
+        self.assertTrue(torch.equal(q, roma.euler_to_unitquat("xyz", torch.tensor([0.0, 1.0, 0.0]))))
+
+        # An explicit dtype still takes precedence.
+        q = roma.euler_to_unitquat("xyz", (0.0, torch.randn(5, dtype=torch.float64), 0.0), dtype=torch.float32)
+        self.assertEqual(q.dtype, torch.float32)
+
     def _singular_unitquats(self, convention, dtype):
         r"""
         Unit quaternions whose second Euler angle in the given convention is at a singularity
