@@ -21,6 +21,17 @@ def _elementary_basis_index(axis):
         raise ValueError("Invalid axis.")
 
 
+def _norm_and_angle(x, y):
+    r"""
+    Return hypot(x, y) and atan2(y, x), with zero gradients instead of NaN ones at x = y = 0.
+    The angle is meaningless there.
+    """
+    zero = (x == 0) & (y == 0)
+    x = torch.where(zero, torch.ones_like(x), x)
+    norm = torch.where(zero, torch.zeros_like(x), torch.hypot(x, y))
+    return norm, torch.atan2(y, x)
+
+
 def euler_to_unitquat(convention: str, angles, degrees=False, normalize=True, dtype=None, device=None):
     r"""
     Convert Euler angles to unit quaternion representation.
@@ -178,7 +189,10 @@ def unitquat_to_euler(convention: str, quat, as_tuple=False, degrees=False, epsi
     # Compute second angle...
     angles = [torch.empty(N, device=quat.device, dtype=quat.dtype) for _ in range(3)]
 
-    angles[1] = 2 * torch.atan2(torch.hypot(c, d), torch.hypot(a, b))
+    # The half angle of a null pair is not used, as it only occurs in a degenerate case.
+    norm_ab, half_sum = _norm_and_angle(a, b)
+    norm_cd, half_diff = _norm_and_angle(c, d)
+    angles[1] = 2 * torch.atan2(norm_cd, norm_ab)
 
     # ... and check if equal to is 0 or pi, causing a singularity
     case1 = torch.abs(angles[1]) <= epsilon
@@ -186,9 +200,6 @@ def unitquat_to_euler(convention: str, quat, as_tuple=False, degrees=False, epsi
     case1or2 = torch.logical_or(case1, case2)
     # Step 3
     # compute first and third angles, according to case
-    half_sum = torch.atan2(b, a)
-    half_diff = torch.atan2(d, c)
-
     # no singularities
     angles[angle_first] = half_sum - half_diff
     angles[angle_third] = half_sum + half_diff
