@@ -216,6 +216,39 @@ class TestEuler(unittest.TestCase):
                     q1 = roma.euler_to_unitquat(convention, angles)
                     self.assertTrue(torch.all(roma.unitquat_geodesic_distance(q, q1) < 1e-6))
 
+    def test_euler_singularities_backward(self):
+        r"""
+        Gradients are finite at exact singularities.
+        """
+        dtype = torch.float64
+        # The 24 rotations of the cube, as exact 0/1/-1 matrices.
+        matrices = []
+        for permutation in itertools.permutations(range(3)):
+            for signs in itertools.product((1.0, -1.0), repeat=3):
+                matrix = torch.diag(torch.tensor(signs, dtype=dtype, device=device))[list(permutation)]
+                if torch.det(matrix) > 0:
+                    matrices.append(matrix)
+        matrices = torch.stack(matrices)
+        for intrinsics in (True, False):
+            for convention in ["".join(permutation) for permutation in itertools.permutations("xyz")] + [
+                "xyx",
+                "xzx",
+                "yxy",
+                "yzy",
+                "zxz",
+                "zyz",
+            ]:
+                if intrinsics:
+                    convention = convention.upper()
+                with self.subTest(convention=convention):
+                    rotmat = matrices.clone().requires_grad_(True)
+                    roma.rotmat_to_euler(convention, rotmat).sum().backward()
+                    self.assertTrue(torch.all(torch.isfinite(rotmat.grad)))
+        # At the identity, the first angle of the 'zxz' convention is 2 * atan2(q_z, q_w).
+        q = torch.tensor([0.0, 0.0, 0.0, 1.0], dtype=dtype, device=device, requires_grad=True)
+        roma.unitquat_to_euler("zxz", q)[0].backward()
+        torch.testing.assert_close(q.grad, torch.tensor([0.0, 0.0, 2.0, 0.0], dtype=dtype, device=device))
+
     @unittest.skipIf(not torch.cuda.is_available(), "Device synchronizations are only detected on CUDA devices")
     def test_unitquat_to_euler_no_device_synchronization(self):
         r"""

@@ -232,6 +232,8 @@ Bits of code were adapted from SciPy. Documentation is generated, distributed an
 
 Changelog
 ==========
+Unreleased:
+    - Fixed NaN gradients of :func:`~roma.euler.unitquat_to_euler()` (and the other conversions to Euler angles) at exact singularities (gimbal lock).
 Version 1.8.1:
     - ``import roma`` no longer imports Dynamo (``torch._dynamo``) with PyTorch >= 2.4, which took several seconds.
     - :func:`~roma.euler.unitquat_to_euler()` (and the other conversions to Euler angles) and :func:`~roma.utils.unitquat_slerp()` no longer rely on boolean-mask indexing, which avoids device synchronizations and makes :func:`~roma.utils.unitquat_slerp()` compatible with ``torch.vmap``.
