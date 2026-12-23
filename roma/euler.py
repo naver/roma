@@ -4,6 +4,7 @@
 import torch
 import roma
 import math
+import functools
 import roma.internal
 
 
@@ -45,6 +46,14 @@ def euler_to_unitquat(convention: str, angles, degrees=False, normalize=True, dt
 
     assert len(convention) == len(angles)
 
+    # Angles given as Python numbers adopt the floating point type and the device of the angles given as tensors,
+    # as Python scalars do in PyTorch arithmetic (unless dtype or device is specified explicitly).
+    tensors = [angle for angle in angles if isinstance(angle, torch.Tensor)]
+    if dtype is None:
+        dtypes = [angle.dtype for angle in tensors if angle.is_floating_point()]
+        dtype = functools.reduce(torch.promote_types, dtypes) if dtypes else torch.get_default_dtype()
+    scalar_device = tensors[0].device if device is None and tensors else device
+
     extrinsics = convention.islower()
     if extrinsics:
         # Cast from intrinsics to extrinsics convention
@@ -53,7 +62,7 @@ def euler_to_unitquat(convention: str, angles, degrees=False, normalize=True, dt
 
     unitquats = []
     for axis, angle in zip(convention, angles):
-        angle = torch.as_tensor(angle, device=device, dtype=dtype)
+        angle = torch.as_tensor(angle, device=device if isinstance(angle, torch.Tensor) else scalar_device, dtype=dtype)
         if degrees:
             angle = torch.deg2rad(angle)
         batch_shape = angle.shape
