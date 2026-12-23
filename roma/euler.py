@@ -56,16 +56,10 @@ def euler_to_unitquat(convention: str, angles, degrees=False, normalize=True, dt
         angle = torch.as_tensor(angle, device=device, dtype=dtype)
         if degrees:
             angle = torch.deg2rad(angle)
-        batch_shape = angle.shape
-        rotvec = torch.zeros(batch_shape + torch.Size((3,)), device=angle.device, dtype=angle.dtype)
-        if axis == "X":
-            rotvec[..., 0] = angle
-        elif axis == "Y":
-            rotvec[..., 1] = angle
-        elif axis == "Z":
-            rotvec[..., 2] = angle
-        else:
+        if axis not in ("X", "Y", "Z"):
             raise ValueError("Invalid convention (expected format: 'xyz', 'zxz', 'XYZ', etc.).")
+        zero = torch.zeros_like(angle)
+        rotvec = torch.stack([angle if axis == a else zero for a in "XYZ"], dim=-1)
         q = roma.rotvec_to_unitquat(rotvec)
         unitquats.append(q)
     if len(unitquats) == 1:

@@ -177,6 +177,17 @@ class TestEuler(unittest.TestCase):
         self.assertTrue(torch.allclose(roma.euler_to_rotmat("XYZ", param_3x3), roma.euler_to_rotmat("XYZ", angles_3x3)))
         self.assertTrue(torch.allclose(roma.euler_to_rotvec("xyz", param_3x3), roma.euler_to_rotvec("xyz", angles_3x3)))
 
+    def test_euler_vmap(self):
+        angles = torch.randn((5, 3), dtype=torch.float64, device=device)
+        for function in (roma.euler_to_unitquat, roma.euler_to_rotvec, roma.euler_to_rotmat):
+            for convention in ("xyz", "ZYX", "zxz"):
+                with self.subTest(function=function.__name__, convention=convention):
+                    expected = function(convention, angles)
+                    actual = torch.vmap(lambda a: function(convention, a))(angles)
+                    torch.testing.assert_close(actual, expected)
+                    actual = torch.vmap(lambda a, b, c: function(convention, (a, b, c)))(*angles.unbind(-1))
+                    torch.testing.assert_close(actual, expected)
+
     def _singular_unitquats(self, convention, dtype):
         r"""
         Unit quaternions whose second Euler angle in the given convention is at a singularity

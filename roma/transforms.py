@@ -497,15 +497,16 @@ class RigidUnitQuat(_BaseAffine, RotationUnitQuat):
         Returns:
             A ...x4x4 tensor of homogeneous matrices representing the transformation, normalized with a last row equal to (0,...,0,1).
         """
-        output_shape = self.batch_shape + (4, 4)
         if output is None:
-            output = torch.zeros(output_shape, device=self.translation.device, dtype=self.translation.dtype)
-        else:
-            assert output.shape == output_shape
+            # Out-of-place construction for torch.vmap compatibility.
+            linear = roma.unitquat_to_rotmat(self.linear).to(
+                dtype=self.translation.dtype, device=self.translation.device
+            )
+            return Rigid(linear, self.translation).to_homogeneous()
+        assert output.shape == self.batch_shape + (4, 4)
         output[..., :3, :3] = roma.unitquat_to_rotmat(self.linear)
         output[..., :3, 3] = self.translation
         # Set the homogeneous line
-        # Note: this is redundant with zeros initialization, but .
         output[..., 3, :3] = 0.0
         output[..., 3, 3] = 1.0
         return output
